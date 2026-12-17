@@ -34,6 +34,8 @@ namespace FirstNight.Waterline
         float age, waveTime, yaw = -148, pitch = 12, vertical, phase, stride, torchPickupAge;
         int lastDry = -1, lastWet = -1;
         bool awake, hasTorch, open, hud = true;
+        // Read-only timing for the optional humanoid overlay; skipping still belongs to this controller.
+        internal float OpeningTime => Mathf.Min(age, AwakeTime);
         Vector3 velocity;
         CharacterController motor;
         AudioSource foley;
@@ -122,7 +124,7 @@ namespace FirstNight.Waterline
             phase += local.magnitude / 1.62f;
             if (Mathf.FloorToInt(phase * 2f) != half && motor.isGrounded && speed > .3f)
             {
-                float shore = Mathf.Max(.12f, Edge(transform.position.x, waveTime) + .28f);
+                float shore = Mathf.Max(.12f, Edge(transform.position.x, waveTime) + (islandExploration ? .76f : .28f));
                 bool damp = transform.position.z < shore;
                 AudioClip clip = damp ? PickStep(wetStep, wetAlternates, ref lastWet) : PickStep(sandStep, dryAlternates, ref lastDry);
                 if (clip != null)
@@ -174,10 +176,24 @@ namespace FirstNight.Waterline
         bool CanReach()
         {
             if (locker == null) return false;
-            bool revised = islandExploration || (gripDigits != null && gripDigits.Length == 5);
+            if (islandExploration)
+            {
+                Vector3 origin = eyes.transform.position;
+                Vector3 towardLocker = locker.position + Vector3.up * .30f - origin;
+                float horizontalDistanceSquared = towardLocker.x * towardLocker.x + towardLocker.z * towardLocker.z;
+                float reach = lockerReachable ? 2.6f : 2.35f;
+                if (horizontalDistanceSquared > reach * reach || Mathf.Abs(towardLocker.y) > 2.1f) return false;
+                Vector3 direction = towardLocker.normalized;
+                float aim = lockerReachable ? .62f : .75f;
+                if (Vector3.Dot(eyes.transform.forward, direction) < aim) return false;
+                // The lid and shell belong to the target; only other geometry blocks access.
+                return !Physics.Raycast(origin, direction, out RaycastHit hit, towardLocker.magnitude,
+                    ~0, QueryTriggerInteraction.Ignore) || hit.transform.IsChildOf(locker);
+            }
+            bool revised = gripDigits != null && gripDigits.Length == 5;
             Vector3 toward = locker.position + (revised ? Vector3.up*.10f : Vector3.zero) - eyes.transform.position;
-            float aim = islandExploration ? .90f : revised ? .957f : .84f;
-            return toward.sqrMagnitude < (islandExploration ? 5.30f : revised ? 4.20f : 7.3f) && Vector3.Dot(eyes.transform.forward, toward.normalized) > aim
+            float aimThreshold = revised ? .957f : .84f;
+            return toward.sqrMagnitude < (revised ? 4.20f : 7.3f) && Vector3.Dot(eyes.transform.forward, toward.normalized) > aimThreshold
                 && (!revised || !Physics.Raycast(eyes.transform.position,toward.normalized,toward.magnitude-.08f,~0,QueryTriggerInteraction.Ignore));
         }
 
@@ -191,11 +207,19 @@ namespace FirstNight.Waterline
             float breath = Mathf.Sin(t * 3.1f) * Ease(.9f, 2.1f, t) * (1 - Ease(13.7f, AwakeTime, t));
             float scan = Ease(5.12f, 5.74f, t) - 1.55f * Ease(6.11f, 6.98f, t) + .55f * Ease(7.31f, 8.08f, t);
             transform.rotation = Quaternion.Euler(0, yaw, 0);
-            transform.position = new Vector3(0, Ground(Mathf.Lerp(-.61f,.02f,kneel))+.008f, Mathf.Lerp(-.61f,.02f,kneel));
+            float z = islandExploration ? Mathf.Lerp(.38f,.69f,kneel) : Mathf.Lerp(-.61f,.02f,kneel);
+            transform.position = new Vector3(0, Ground(z)+.008f, z);
             // Lift the head out of the swash before the controller is enabled.
             eyes.transform.localPosition = new Vector3(-.095f * (1 - press), .083f + .242f * press + .61f * kneel + .735f * stand + breath * .010f, .43f * (1 - stand));
             eyes.transform.localRotation = Quaternion.Euler(Mathf.Lerp(12 + 29 * press - 15 * kneel - 9 * scan, pitch, stand), 13 * scan, -26 * (1 - press) + 3 * kneel * (1 - stand) + breath * .4f);
-            if (islandExploration) return;
+            if (islandExploration)
+            {
+                // Keep the low viewpoint above the swash and clear of the near forearm.
+                float low = 1 - Ease(2.8f, 8.8f, t);
+                eyes.transform.localPosition += new Vector3(.055f, .138f, -.072f) * low;
+                eyes.transform.localRotation *= Quaternion.Euler(12 * low, 0, 0);
+                return;
+            }
             for (int i = 0; i < 2; i++)
             {
                 float s = i == 0 ? -1 : 1;

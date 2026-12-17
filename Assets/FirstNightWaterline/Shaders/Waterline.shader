@@ -5,6 +5,9 @@ Shader "FirstNight/Waterline Shore"
         _Water("Water", Float) = 0
         _SandScan("Use scanned sand", Float) = 0
         _IslandLook("Island lighting", Float) = 0
+        _StormCoast("Storm coast upgrade", Float) = 0
+        [Enum(Off,0,On,1)] _DepthWrite("Depth write", Float) = 1
+        [NoScaleOffset] _Shingle("Shingle color and relief", 2D) = "gray" {}
         [NoScaleOffset] _SkyPanorama("Overcast reflection panorama", 2D) = "gray" {}
         [NoScaleOffset] _SandColor("Scanned sand color", 2D) = "white" {}
         [NoScaleOffset] _SandSurface("Sand normal XY and roughness", 2D) = "gray" {}
@@ -17,7 +20,7 @@ Shader "FirstNight/Waterline Shore"
             Tags { "LightMode"="UniversalForward" }
             Cull Off
             Blend SrcAlpha OneMinusSrcAlpha
-            ZWrite On
+            ZWrite [_DepthWrite]
             HLSLPROGRAM
             #pragma target 3.0
             #pragma vertex Vert
@@ -30,15 +33,16 @@ Shader "FirstNight/Waterline Shore"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
             CBUFFER_START(UnityPerMaterial)
-            float _Water, _SandScan, _IslandLook;
+            float _Water, _SandScan, _IslandLook, _StormCoast;
             CBUFFER_END
             TEXTURE2D(_SkyPanorama); SAMPLER(sampler_SkyPanorama);
             TEXTURE2D(_SandColor); SAMPLER(sampler_SandColor);
             TEXTURE2D(_SandSurface); SAMPLER(sampler_SandSurface);
+            TEXTURE2D(_Shingle); SAMPLER(sampler_Shingle);
             float _WaterlineTime;
             struct A { float4 pos : POSITION; };
             struct V { float4 pos : SV_POSITION; float3 w : TEXCOORD0; float fog : TEXCOORD1; };
-            float Edge(float x, float t) { return -1.08 + .75*sin(t*1.48+x*.071+.23*sin(x*.24+t*.29))+.18*sin(t*3.1+x*.13)+.13*sin(t*.71-x*.18)+.05*sin(x*.92-t*1.2); }
+            float Edge(float x, float t) { return -1.08 + .75*sin(t*1.48+x*.071+.23*sin(x*.24+t*.29))+.18*sin(t*3.1+x*.13)+.13*sin(t*.71-x*.18)+.05*sin(x*.92-t*1.2)+_StormCoast*.48; }
             float Hash(float2 p) { return frac(sin(dot(p,float2(127.1,311.7)))*43758.5453); }
             float Noise(float2 p)
             {
@@ -58,7 +62,13 @@ Shader "FirstNight/Waterline Shore"
                 float d=Edge(p.x,t)-p.y;
                 // Connect the thin onshore film to the deeper swell without a hard height step.
                 float film=.007+.020*saturate(d*2.8);
+                film=lerp(film,.011+.082*smoothstep(0,.57,d),_StormCoast);
                 float y=lerp(p.y*.115+film,-.128,smoothstep(.16,2.5,d));
+                if (_StormCoast>.5)
+                {
+                    float breaker = Crest(dot(p,float2(.31,1.46))-t*1.64);
+                    y += pow(saturate(breaker*.5+.5),5)*.22*smoothstep(.45,2.85,d)*(1-smoothstep(3.0,7.0,d));
+                }
                 return y+Swell(p,t)*smoothstep(.36,4.1,d);
             }
             V Vert(A i)
@@ -112,8 +122,20 @@ Shader "FirstNight/Waterline Shore"
                     foam=max(foam,breakBand*breakZone*smoothstep(.34,.76,lace)*.82);
                     float threads=(1-smoothstep(.025,.095,abs(lace-.49)))*smoothstep(.56,.86,warp)*(1-smoothstep(.42,2.25,dist))*.39;
                     foam=max(foam,threads)*lerp(1,.65,1-farFade);
+                    if (_StormCoast>.5)
+                    {
+                        float lip=1-smoothstep(.013,.145+warp*.095,dist);
+                        float skew=Noise(float2(p.x*.84, p.y*2.5-t*.66));
+                        float streak=abs(sin(dist*8.8 + skew*3.2 + warp*.43));
+                        float web=(1-smoothstep(.08,.31,streak))*smoothstep(.23,.62,lace+warp*.12);
+                        foam=max(foam,lip*lerp(.58,1,lace));
+                        foam=max(foam,web*(1-smoothstep(.14,1.40,dist))*.72);
+                        foam=max(foam,breakBand*breakZone*smoothstep(.24,.64,lace+skew*.22)*.88);
+                        c=lerp(c,float3(.26,.40,.34),breakBand*breakZone*.29);
+                    }
                     c=lerp(c,float3(.76,.83,.79),foam);
                     alpha=lerp(.20,1,saturate(smoothstep(.06,2.2,dist)*.96+fres*.70+foam*.85));
+                    if (_StormCoast>.5) alpha=max(alpha,smoothstep(.03,.48,dist)*.52);
                 }
                 else
                 {
@@ -135,6 +157,20 @@ Shader "FirstNight/Waterline Shore"
                         n=normalize(n+float3(relief.x,.114*relief.y,relief.y));
                         roughness=surface.b;
                     }
+                    if (_StormCoast>.5)
+                    {
+                        float2 stoneUV=p*.96;
+                        float4 shingle=SAMPLE_TEXTURE2D(_Shingle,sampler_Shingle,stoneUV);
+                        float shade=Noise(p*.54)*.36+.78;
+                        dry=shingle.rgb*shade;
+                        float2 grad=float2(ddx(shingle.a),ddy(shingle.a));
+                        float3 tx=cross(ddy(i.w),n), ty=cross(n,ddx(i.w));
+                        float determinant=dot(ddx(i.w),tx);
+                        float scale=abs(determinant);
+                        float3 relief=(tx*grad.x+ty*grad.y)*sign(determinant)/max(scale,.00001);
+                        n=normalize(n-clamp(relief,-8,8)*.015*detailFade);
+                        roughness=.62;
+                    }
                     float3 soaked=dry*float3(.51,.51,.53);
                     float grainStrength=lerp(1,.26,_SandScan);
                     float3 albedo=lerp(dry,soaked,wet)*(1+((grains-.5)*.33+(speck-.5)*.24+ripple*.035)*detailFade*grainStrength);
@@ -145,6 +181,15 @@ Shader "FirstNight/Waterline Shore"
                     uint count=GetAdditionalLightsCount();
                     for (uint j=0;j<count;j++) { Light l=GetAdditionalLight(j,i.w,half4(1,1,1,1)); c+=albedo*l.color*saturate(dot(n,l.direction))*l.distanceAttenuation*l.shadowAttenuation; }
                     #endif
+                    if (_StormCoast>.5)
+                    {
+                        float now=Edge(p.x,t), recent=Edge(p.x,t-.30), old=Edge(p.x,t-.60);
+                        float retreat=smoothstep(.02,.54,max(recent,old)-now);
+                        float lace=Noise(p*float2(14,29));
+                        float film=(1-smoothstep(.009,.080,abs(p.y-recent+(lace-.5)*.069)))*.65;
+                        film=max(film,(1-smoothstep(.009,.059,abs(p.y-old+(lace-.5)*.091)))*.42);
+                        c=lerp(c,float3(.49,.56,.54),film*retreat*smoothstep(now-.03,now+.06,p.y)*smoothstep(.24,.71,lace));
+                    }
                 }
                 return half4(MixFog(c,i.fog),alpha);
             }
